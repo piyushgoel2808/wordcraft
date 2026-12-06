@@ -254,11 +254,15 @@ impl WordApp {
         self.windows.viewport_of(ctx, id).unwrap_or(ViewportId::ROOT)
     }
 
-    /// Whether a close request for the root viewport closes only the window drawn there: true
-    /// while other windows are open. The root adopts another entry then, and the host keeps the
-    /// app running.
+    /// Whether the host should keep running after the root window's close button is pressed.
+    /// With other windows open, the root adopts another entry. On macOS the app stays open
+    /// after closing the last document, so New and Open are still available.
     pub fn closes_a_window(&self) -> bool {
-        self.window_count() > 1 && !self.quit_requested
+        !self.quit_requested && (self.window_count() > 1 || (self.is_native_mac() && !self.printing.busy()))
+    }
+
+    pub(crate) fn is_native_mac(&self) -> bool {
+        self.windows.native && self.ctx.as_ref().is_some_and(|ctx| WindowHost::of(ctx).shell().os.is_mac())
     }
 
     /// Quit the app (the app menu's Quit): ask about every document with unsaved work, each in
@@ -655,16 +659,18 @@ impl WordApp {
         }
     }
 
-    /// The close button of window `key` (not the last one): File › Close in that window, which
-    /// asks about unsaved changes first.
+    /// The close button of window `key`: File › Close in that window, which asks about
+    /// unsaved changes first.
     pub(crate) fn close_window(&mut self, key: u64) {
         if !self.enter_window(key) {
             return;
         }
         self.focus_window(key);
         if !self.has_document() {
-            // An empty window beside others: nothing to ask about.
-            let _ = self.close_shown_document();
+            // Close an empty window only if another window remains.
+            if self.window_count() > 1 {
+                let _ = self.close_shown_document();
+            }
             return;
         }
         if let Err(e) = self.run("file.close", json!({})) {
