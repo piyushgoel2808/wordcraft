@@ -320,10 +320,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    /// A document made from a personal template is untitled, unsaved and attached to the
-    /// template, as in Word.
+    /// A document made from a personal template starts untitled and attached to the template.
     #[test]
-    fn new_from_template_is_untitled_and_attached() {
+    fn new_from_template_is_untitled_and_clean_until_edited() {
         let d = scratch("new");
         let path = d.join("Memo.dotx");
         template(&path, "Memo text", "");
@@ -331,9 +330,37 @@ mod tests {
         s.path = Some(d.join("Earlier.docx"));
         s.run("file.newFromTemplate", &json!({"path": path.to_string_lossy()})).unwrap();
         assert_eq!(s.path, None);
-        assert!(s.dirty);
+        assert!(!s.dirty);
         assert_eq!(s.doc.settings.attached_template.as_deref(), Some(path.to_string_lossy().as_ref()));
         assert!(s.doc.plain_text(wordcraft_doc::StoryRef::Body).contains("Memo text"));
+        s.run("file.closeDocument", &json!({})).unwrap();
+        s.run("file.newFromTemplate", &json!({"path": path.to_string_lossy()})).unwrap();
+        s.run("text.insert", &json!({"text": "Edited"})).unwrap();
+        assert!(s.dirty);
+        assert!(s.run("file.closeDocument", &json!({})).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A document made from a template is created now, not when the template was: it has no
+    /// creation date until it is saved, so CREATEDATE in it shows today.
+    #[test]
+    fn new_from_template_has_no_creation_date_of_its_own_yet() {
+        let d = scratch("created");
+        let path = d.join("Dated.dotx");
+        let mut t = Session::new(wordcraft_doc::Document::new());
+        t.run("document.setText", &json!({"text": "Dated"})).unwrap();
+        t.doc.core.created = "2019-05-05T12:00:00Z".into();
+        crate::io::save_path(&path, &t.doc).unwrap();
+        let mut s = Session::new(wordcraft_doc::Document::new());
+        s.run("file.newFromTemplate", &json!({"path": path.to_string_lossy()})).unwrap();
+        assert_eq!(s.doc.core.created, "");
+        s.run("insert.field", &json!({"instr": r#"CREATEDATE \@ "yyyy""#, "result": "2019"})).unwrap();
+        s.run("references.updateFields", &json!({})).unwrap();
+        assert!(s.doc.plain_text(wordcraft_doc::StoryRef::Body).contains(&crate::cmd::insert::format_date("yyyy")));
+        // The template itself keeps its date.
+        let mut again = Session::new(wordcraft_doc::Document::new());
+        again.run("file.open", &json!({"path": path.to_string_lossy()})).unwrap();
+        assert_eq!(again.doc.core.created, "2019-05-05T12:00:00Z");
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -345,7 +372,7 @@ mod tests {
     fn new_from_template_replaces_an_untouched_blank_document_only_when_asked() {
         let d = scratch("replace-blank");
         let path = d.join("Letterhead.dotx");
-        template(&path, "Letterhead text", "");
+        template(&path, "", "");
         let bytes = std::fs::read(&path).unwrap();
         let from = json!({"path": path.to_string_lossy(), "replaceBlank": true});
 
@@ -353,14 +380,14 @@ mod tests {
         s.run("file.newFromTemplate", &from).unwrap();
         assert_eq!(s.documents().len(), 1, "the untouched blank document gave way");
         assert_eq!(s.path, None);
-        assert!(s.dirty);
+        assert!(!s.dirty);
         assert_eq!(s.doc.settings.attached_template.as_deref(), Some(path.to_string_lossy().as_ref()));
-        assert!(s.doc.plain_text(wordcraft_doc::StoryRef::Body).contains("Letterhead text"));
+        assert!(!s.is_untouched_blank(), "the attached template keeps its own document");
         let saved = s.run("file.save", &json!({})).unwrap();
         assert_eq!(saved["saved"], json!(false), "no file to save to: Save As asks where");
         assert_eq!(std::fs::read(&path).unwrap(), bytes, "the template is never written over");
 
-        // The new document has unsaved changes, so a second one opens beside it.
+        // The attached template keeps the first document open even though its body is empty.
         s.run("file.newFromTemplate", &from).unwrap();
         assert_eq!(s.documents().len(), 2);
         // Without the flag, even an untouched blank document stays (File › New).
